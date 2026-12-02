@@ -36,6 +36,7 @@ COMPONENTS=(
   "brave|off|Brave profile launchers that AeroSpace can tile"
   "rift|off|rift scrolling window manager, plus wm to switch from AeroSpace"
   "claude|off|Claude Code settings, hooks and CLAUDE.md (replaces yours)"
+  "autokeep|off|Herdr app: keep mobile terminals, resume Claude after a reboot"
 )
 
 # ---------------------------------------------------------------- output
@@ -214,6 +215,7 @@ brew "acsandmann/tap/rift"
 EOF
 }
 pkgs_claude() { :; }
+pkgs_autokeep() { :; }
 
 # ---------------------------------------------------------------- components
 
@@ -432,6 +434,71 @@ setup_rift() {
   link config/rift      "$HOME/.config/rift"
   link local/bin/wm     "$HOME/.local/bin/wm"
   note "rift: turn on Displays have separate Spaces (Desktop & Dock > Mission Control), allow rift under Accessibility, then run: wm rift"
+}
+
+# The Herdr app's core keeps desktop terminals across a reboot, but not those
+# opened from Herdr mobile, and it never restarts what ran in them. A login
+# agent keeps every terminal and types `claude --resume` back into the ones
+# Claude was running in; a Claude Code hook tags those terminals.
+setup_autokeep() {
+  local label=com.rafli.herdr-autokeep
+  local plist="$HOME/Library/LaunchAgents/$label.plist"
+  local settings="$HOME/.claude/settings.json"
+  link local/bin/herdr-autokeep    "$HOME/.local/bin/herdr-autokeep"
+  link local/bin/herdr-claude-hook "$HOME/.local/bin/herdr-claude-hook"
+
+  if [ "$DRY_RUN" = 1 ]; then
+    run "write $(tilde "$plist") and load it"
+    run "add herdr-claude-hook to SessionStart/SessionEnd in $(tilde "$settings")"
+    return
+  fi
+
+  mkdir -p "$(dirname "$plist")"
+  cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>-I</string>
+    <string>$HOME/.local/bin/herdr-autokeep</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/herdr-autokeep.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/herdr-autokeep.log</string>
+</dict>
+</plist>
+EOF
+  launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+  ok "herdr-autokeep running (log: ~/Library/Logs/herdr-autokeep.log)"
+
+  # A linked settings.json is the claude component's, which already has the hooks.
+  if [ -L "$settings" ]; then
+    ok "$(tilde "$settings") is linked; its hooks come from the claude component"
+  else
+    mkdir -p "$(dirname "$settings")"
+    /usr/bin/python3 -I - "$settings" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+s = json.load(open(p)) if os.path.exists(p) else {}
+hook = {"type": "command", "command": "~/.local/bin/herdr-claude-hook"}
+for ev in ("SessionStart", "SessionEnd"):
+    groups = s.setdefault("hooks", {}).setdefault(ev, [])
+    if not any("herdr-claude-hook" in h.get("command", "") for g in groups for h in g.get("hooks", [])):
+        groups.append({"hooks": [hook]})
+with open(p, "w") as f:
+    json.dump(s, f, indent=2, ensure_ascii=False)
+    f.write("\n")
+PY
+    ok "Claude hooks in $(tilde "$settings")"
+  fi
+  note "autokeep: after a reboot, sessions in ~ stop at Claude's folder-trust question; pick Yes"
 }
 
 setup_claude() {

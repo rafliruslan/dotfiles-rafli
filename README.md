@@ -43,6 +43,7 @@ alone, and any file a link would replace is moved to
 | `brave`      | off | Brave profile launchers that AeroSpace can tile (needs Brave) |
 | `rift`       | off | rift, a scrolling (niri-style) window manager, and `wm` to switch between it and AeroSpace |
 | `claude`     | off | Claude Code `settings.json`, hooks and `CLAUDE.md`. Replaces yours |
+| `autokeep`   | off | For the Herdr app: keeps terminals opened from Herdr mobile, and resumes the Claude sessions that were open when the Mac rebooted |
 
 ## After installing
 
@@ -57,6 +58,11 @@ alone, and any file a link would replace is moved to
   switches back; the bar's workspace widget follows whichever is running.
 - **herdr:** `herdr integration install claude` (or another agent) shows agent
   status in its panes.
+- **autokeep component:** after a reboot, each Herdr tab that had Claude open
+  types `claude --resume <session>` by itself. Sessions started in your home
+  folder stop at Claude's "trust this folder" question: pick Yes (the default
+  is No). Quitting Claude yourself means it won't come back. Log:
+  `~/Library/Logs/herdr-autokeep.log`.
 
 ## Machine-local files
 
@@ -77,7 +83,7 @@ config/                  linked into ~/.config/<name>
   aerospace/ borders/ ghostty/ git/ herdr/ nvim/ rift/ sketchybar/ thefuck/
 shell/                   linked into ~ (.zshrc, .zprofile, .zshenv, .p10k.zsh, .gitconfig)
 claude/                  Claude Code config (claude component)
-applications/, local/    Brave launchers (brave), and the wm switcher (rift)
+applications/, local/    Brave launchers (brave), the wm switcher (rift), herdr-autokeep (autokeep)
 scripts/                 secret scan and git hooks
 ```
 

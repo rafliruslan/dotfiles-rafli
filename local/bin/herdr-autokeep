@@ -1,0 +1,133 @@
+#!/usr/bin/env -S python3 -I
+"""Mark Herdr terminals as kept, so they come back after a reboot.
+
+herdr-core keeps terminals opened from the desktop app, but not those opened
+from the Herdr mobile app. This follows `hc events` and runs `hc keep` on any
+live terminal that:
+  - is not kept yet,
+  - has no parent (helpers an agent starts with `hc run` are left alone), and
+  - was opened by Herdr mobile, or sits in a desktop Herdr tab.
+
+It also brings Claude Code back after a reboot: herdr-claude-hook tags each
+terminal Claude runs in with its session, and when a tagged terminal is back
+at a bare shell, this types `claude --resume <session>` into it.
+
+Runs as the launchd agent com.rafli.herdr-autokeep; reconnects if the core
+restarts. Log: ~/Library/Logs/herdr-autokeep.log
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+HC = os.path.expanduser("~/.local/bin/hc")
+
+
+def log(msg):
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+def wanted(t):
+    if t.get("state") != "live" or t.get("keep") or t.get("parent"):
+        return False
+    labels = t.get("labels") or {}
+    return t.get("identity") == "herdr-mobile" or "herdr.space" in labels
+
+
+def keep(t):
+    addr = t["address"]
+    r = subprocess.run([HC, "keep", addr], capture_output=True, text=True)
+    where = (t.get("labels") or {}).get("where", "")
+    if r.returncode == 0:
+        log(f"kept {addr} ({t.get('identity')}, {where})")
+    else:
+        log(f"could not keep {addr}: {(r.stderr or r.stdout).strip()}")
+
+
+SHELLS = {"zsh", "bash", "sh", "fish", "-zsh", "-bash", "login"}
+
+
+def needs_resume(t):
+    """A terminal that ran Claude (tagged by herdr-claude-hook) but now sits
+    at a bare shell: Claude was killed, e.g. by a reboot. Resume once per shell."""
+    labels = t.get("labels") or {}
+    fg = t.get("foreground") or {}
+    argv = fg.get("argv") or []
+    if t.get("state") != "live" or not labels.get("claude.session") or not argv:
+        return False
+    if os.path.basename(argv[0]) not in SHELLS:
+        return False  # Claude (or something else) is still running
+    return labels.get("claude.resumed") != str(t.get("pid"))
+
+
+def resume(t):
+    addr, labels = t["address"], t.get("labels") or {}
+    sid, cwd = labels["claude.session"], labels.get("claude.cwd") or "~"
+    subprocess.run([HC, "label", addr, f"claude.resumed={t.get('pid')}"], capture_output=True)
+    labels["claude.resumed"] = str(t.get("pid"))
+    q = "'" + cwd.replace("'", "'\\''") + "'"
+    r = subprocess.run([HC, "send", addr, f"cd {q} && claude --resume {sid}"],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        log(f"resumed Claude {sid} in {addr} ({cwd})")
+    else:
+        log(f"could not resume in {addr}: {(r.stderr or r.stdout).strip()}")
+
+
+def check(t):
+    if wanted(t):
+        keep(t)
+        t["keep"] = True
+    if needs_resume(t):
+        resume(t)
+
+
+def follow():
+    p = subprocess.Popen([HC, "events", "--json"], stdout=subprocess.PIPE, text=True)
+    terms = {}
+    for line in p.stdout:
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if "terminals" in msg:  # first line: snapshot of every terminal
+            for t in msg["terminals"]:
+                terms[t["address"]] = t
+                check(t)
+            continue
+        ev = msg.get("params") or {}
+        addr, kind, data = ev.get("terminal"), ev.get("type"), ev.get("data") or {}
+        if not addr:
+            continue
+        if kind == "created":
+            terms[addr] = data
+        elif kind == "removed":
+            terms.pop(addr, None)
+            continue
+        elif addr in terms:
+            t = terms[addr]
+            if kind == "foreground":  # what runs in it now, not the terminal itself
+                t["foreground"] = data
+            elif kind == "labels":  # carries the full label set
+                t["labels"] = data.get("labels", t.get("labels"))
+            else:
+                t.update(data)
+        t = terms.get(addr)
+        if t:
+            check(t)
+    p.wait()
+
+
+def main():
+    log("started")
+    while True:
+        try:
+            follow()
+        except Exception as e:  # keep the watcher alive through core restarts
+            log(f"error: {e}")
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

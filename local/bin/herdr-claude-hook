@@ -1,0 +1,25 @@
+#!/bin/sh
+# Claude Code hook (SessionStart / SessionEnd): tag the Herdr terminal Claude
+# runs in with its session, so herdr-autokeep can run `claude --resume` in it
+# after a reboot. Quitting Claude yourself clears the tag; being killed by a
+# reboot or crash does not.
+[ -n "$HC_TERMINAL_ID" ] || exit 0
+HC="$HOME/.local/bin/hc"
+[ -x "$HC" ] || exit 0
+
+input=$(cat)
+field() { printf '%s' "$input" | /usr/bin/python3 -I -c "import json,sys; print(json.load(sys.stdin).get('$1') or '')"; }
+
+case "$(field hook_event_name)" in
+  SessionStart)
+    id=$(field session_id)
+    [ -n "$id" ] && "$HC" label "$HC_TERMINAL_ID" "claude.session=$id" "claude.cwd=$(field cwd)" >/dev/null 2>&1
+    ;;
+  SessionEnd)
+    case "$(field reason)" in
+      prompt_input_exit|logout)
+        "$HC" label "$HC_TERMINAL_ID" claude.session= claude.cwd= claude.resumed= >/dev/null 2>&1 ;;
+    esac
+    ;;
+esac
+exit 0
